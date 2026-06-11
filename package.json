@@ -1,0 +1,41 @@
+{
+  "name": "ihold-ib-nfse",
+  "version": "1.0.0",
+  "description": "NFS-e module for ihold-ib using PlugNotas (TecnoSpeed)",
+  "private": true,
+  "scripts": {
+    "test": "jest --coverage",
+    "test:watch": "jest --watch",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.25",
+    "@types/jest": "^29.5.14",
+    "@types/node": "^20.19.43",
+    "jest": "^29.7.0",
+    "ts-jest": "^29.4.11",
+    "typescript": "^5.9.3"
+  },
+  "peerDependencies": {
+    "express": ">=4.0.0"
+  },
+  "jest": {
+    "preset": "ts-jest",
+    "testEnvironment": "node",
+    "collectCoverageFrom": [
+      "src/modules/nfse/**/*.ts",
+      "!src/modules/nfse/**/*.spec.ts",
+      "!src/modules/nfse/**/index.ts",
+      "!src/modules/nfse/plugnotas.http.ts"
+    ],
+    "coverageThreshold": {
+      "global": {
+        "branches": 75,
+        "functions": 70,
+        "lines": 78,
+        "statements": 78
+      }
+    }
+  }
+}
