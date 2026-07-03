@@ -1,6 +1,6 @@
 import { EventEmitter } from 'events';
 import { Request, Response } from 'express';
-import { NfseWebhookHandler } from '../nfse.webhook';
+import { NfseWebhookHandler, createWebhookRouter } from '../nfse.webhook';
 import { NfseService } from '../nfse.service';
 import { NfseConfigRepository } from '../nfse.service';
 
@@ -144,5 +144,86 @@ describe('NfseWebhookHandler', () => {
     await handler.handle(req, res, jest.fn());
 
     expect(json).toHaveBeenCalledWith({ error: 'Invalid JSON body' });
+  });
+
+  it('calls next() for unexpected errors during webhook handling', async () => {
+    const boom = new Error('Service crashed');
+    const service = { handleWebhook: jest.fn().mockRejectedValue(boom) } as unknown as NfseService;
+    const handler = new NfseWebhookHandler(service, makeConfigRepo());
+
+    const payload = { protocolo: 'proto-xyz', situacao: 'Autorizado', timestamp: '' };
+    const req = makeReqWithBody(payload);
+    const { res } = makeRes();
+    const next = jest.fn();
+
+    await handler.handle(req, res, next);
+
+    expect(next).toHaveBeenCalledWith(boom);
+  });
+});
+
+describe('createWebhookRouter()', () => {
+  it('returns an Express Router with POST /webhooks/plugnotas route', () => {
+    const serviceMock = { handleWebhook: jest.fn() } as unknown as NfseService;
+    const configRepo = { findByTenantId: jest.fn() } as unknown as NfseConfigRepository;
+
+    const router = createWebhookRouter(serviceMock, configRepo);
+
+    expect(typeof router).toBe('function');
+    const layers: Array<{ route?: { path: string; methods: Record<string, boolean> } }> =
+      (router as any).stack ?? [];
+    const routes = layers.flatMap((l) =>
+      l.route ? [{ path: l.route.path, methods: Object.keys(l.route.methods) }] : [],
+    );
+    expect(routes.some((r) => r.path === '/webhooks/plugnotas' && r.methods.includes('post'))).toBe(true);
+  });
+
+  it('captureRawBody middleware assembles rawBody from stream chunks', (done) => {
+    // Access captureRawBody indirectly by simulating a stream-based request
+    // through the router's internal middleware
+    const serviceMock = { handleWebhook: jest.fn().mockResolvedValue(undefined) } as unknown as NfseService;
+    const configRepo = { findByTenantId: jest.fn() } as unknown as NfseConfigRepository;
+    const router = createWebhookRouter(serviceMock, configRepo);
+
+    const payload = { protocolo: 'p1', situacao: 'Autorizado', timestamp: '2026-06-11T00:00:00Z' };
+    const bodyStr = JSON.stringify(payload);
+
+    // Build a fake streaming request
+    const emitter = new EventEmitter() as any;
+    emitter.headers = { 'content-type': 'application/json' };
+    emitter.body = {};
+    emitter.params = {};
+    emitter.url = '/webhooks/plugnotas';
+    emitter.method = 'POST';
+    emitter.path = '/webhooks/plugnotas';
+
+    const json = jest.fn();
+    let statusCode = 200;
+    const res = {
+      status(code: number) { statusCode = code; return { json }; },
+      json,
+    } as unknown as Response;
+
+    // Run the route's first layer (captureRawBody) manually
+    const stack: Array<{ handle: Function }> = (router as any).stack;
+    // The stack contains one route which has two handlers: [captureRawBody, handle]
+    const routeHandlers: Array<Function> = (stack[0] as any).route?.stack?.map((l: any) => l.handle) ?? [];
+    const captureRawBodyFn = routeHandlers[0];
+
+    if (!captureRawBodyFn) {
+      done(new Error('captureRawBody not found in route stack'));
+      return;
+    }
+
+    captureRawBodyFn(emitter, res, () => {
+      expect((emitter as any).rawBody).toBeInstanceOf(Buffer);
+      expect((emitter as any).rawBody.toString('utf-8')).toBe(bodyStr);
+      expect(emitter.body).toEqual(payload);
+      done();
+    });
+
+    // Emit stream events
+    emitter.emit('data', Buffer.from(bodyStr));
+    emitter.emit('end');
   });
 });

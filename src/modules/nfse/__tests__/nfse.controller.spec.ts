@@ -1,5 +1,5 @@
-import { Request, Response } from 'express';
-import { NfseController } from '../nfse.controller';
+import { Request, Response, Router } from 'express';
+import { NfseController, createNfseRouter } from '../nfse.controller';
 import { NfseService } from '../nfse.service';
 import { NfseStatus } from '../nfse.dto';
 import { ConfigNotFoundError, NotFoundError } from '../nfse.service';
@@ -152,6 +152,119 @@ describe('NfseController', () => {
       await controller.getStatus(req, res, jest.fn());
 
       expect(status).toHaveBeenCalledWith(404);
+    });
+
+    it('calls next() for unexpected errors in getStatus', async () => {
+      const boom = new Error('DB down');
+      const serviceMock = {
+        getJobStatus: jest.fn().mockRejectedValue(boom),
+      } as unknown as NfseService;
+
+      const controller = new NfseController(serviceMock);
+      const { res } = makeRes();
+      const next = jest.fn();
+
+      const req = makeReq({ params: { tenantId: 'tenant-acme', jobId: 'job-1' } as any });
+      await controller.getStatus(req, res, next);
+
+      expect(next).toHaveBeenCalledWith(boom);
+    });
+  });
+
+  describe('emit() — validation edge cases', () => {
+    function makeValidBody(overrides: Record<string, unknown> = {}) {
+      return {
+        numeroRps: 1,
+        dataCompetencia: '2026-06-11',
+        servico: {
+          codigoTributacaoMunicipio: '14.01',
+          discriminacao: 'Dev',
+          aliquota: 2,
+          valorServico: 500,
+        },
+        tomador: { cpfCnpj: '12345678000195', razaoSocial: 'Cliente' },
+        ...overrides,
+      };
+    }
+
+    async function callEmit(body: Record<string, unknown>) {
+      const serviceMock = { emit: jest.fn() } as unknown as NfseService;
+      const controller = new NfseController(serviceMock);
+      const { res, json, status } = makeRes();
+      const req = makeReq({ params: { tenantId: 'tenant-acme' } as any, body });
+      await controller.emit(req, res, jest.fn());
+      return { json, status, serviceMock };
+    }
+
+    it('returns 400 when dataCompetencia has wrong format', async () => {
+      const { status } = await callEmit(makeValidBody({ dataCompetencia: '11/06/2026' }));
+      expect(status).toHaveBeenCalledWith(400);
+    });
+
+    it('returns 400 when servico.codigoTributacaoMunicipio is missing', async () => {
+      const body = makeValidBody();
+      (body.servico as any).codigoTributacaoMunicipio = '';
+      const { status } = await callEmit(body);
+      expect(status).toHaveBeenCalledWith(400);
+    });
+
+    it('returns 400 when servico.aliquota is not a number', async () => {
+      const body = makeValidBody();
+      (body.servico as any).aliquota = 'dois';
+      const { status } = await callEmit(body);
+      expect(status).toHaveBeenCalledWith(400);
+    });
+
+    it('returns 400 when servico.valorServico is zero or negative', async () => {
+      const body = makeValidBody();
+      (body.servico as any).valorServico = 0;
+      const { status } = await callEmit(body);
+      expect(status).toHaveBeenCalledWith(400);
+    });
+
+    it('calls next() for unexpected errors in emit', async () => {
+      const boom = new Error('unexpected');
+      const serviceMock = {
+        emit: jest.fn().mockRejectedValue(boom),
+      } as unknown as NfseService;
+
+      const controller = new NfseController(serviceMock);
+      const { res } = makeRes();
+      const next = jest.fn();
+
+      const req = makeReq({
+        params: { tenantId: 'tenant-acme' } as any,
+        body: {
+          numeroRps: 1,
+          dataCompetencia: '2026-06-11',
+          servico: { codigoTributacaoMunicipio: '14.01', discriminacao: 'x', aliquota: 2, valorServico: 100 },
+          tomador: { cpfCnpj: '12345678000195', razaoSocial: 'C' },
+        },
+      });
+      await controller.emit(req, res, next);
+
+      expect(next).toHaveBeenCalledWith(boom);
+    });
+  });
+
+  describe('createNfseRouter()', () => {
+    it('returns an Express Router with emit and getStatus routes registered', () => {
+      const serviceMock = {
+        emit: jest.fn(),
+        getJobStatus: jest.fn(),
+      } as unknown as NfseService;
+
+      const router = createNfseRouter(serviceMock);
+
+      // Router is a function with a stack of layers
+      expect(typeof router).toBe('function');
+      const layers: Array<{ route?: { path: string; methods: Record<string, boolean> } }> =
+        (router as any).stack ?? [];
+      const paths = layers.flatMap((l) =>
+        l.route ? [{ path: l.route.path, methods: Object.keys(l.route.methods) }] : [],
+      );
+      expect(paths.some((p) => p.path === '/tenants/:tenantId/nfse/emit' && p.methods.includes('post'))).toBe(true);
+      expect(paths.some((p) => p.path === '/tenants/:tenantId/nfse/:jobId' && p.methods.includes('get'))).toBe(true);
     });
   });
 });
